@@ -9,7 +9,17 @@ import sqlite3
 
 from flask import Flask, g, jsonify, request
 
+from dotenv import load_dotenv
+
+import os
+
+import jwt
+
+from datetime import datetime, timedelta
+
 from werkzeug.security import generate_password_hash, check_password_hash
+load_dotenv()
+JWT_SECRET = os.environ.get("JWT_SECRET")
 DATABASE = "recipes.db"
 
 app = Flask(__name__)
@@ -84,11 +94,18 @@ def login():
         "SELECT id, user_email, name, password_hash FROM users WHERE user_email = ?", (user_email,),).fetchone()
     if not user or not verify_password(user["password_hash"], password):
         return jsonify({"error": "Invalid credentials"}), 401
+
+    payload = {
+        "sub": str(user["id"]),
+        "exp": datetime.utcnow() + timedelta(hours=1)
+    }
+    token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
             
     return jsonify({
         "id": user["id"],
         "name": user["name"],
-        "user_email": user["user_email"]
+        "user_email": user["user_email"],
+        "token": token
     }), 200
     
 def recipe_to_dict(row):
