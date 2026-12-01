@@ -15,6 +15,8 @@ import os
 
 import jwt
 
+from jwt import ExpiredSignatureError
+
 from datetime import datetime, timedelta
 
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -97,7 +99,7 @@ def login():
 
     payload = {
         "sub": str(user["id"]),
-        "exp": datetime.utcnow() + timedelta(hours=1)
+        "exp": datetime.utcnow() + timedelta(seconds=30)
     }
     token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
             
@@ -117,6 +119,20 @@ def recipe_to_dict(row):
         "is_public": bool(row["is_public"]),
     }
 
+def authorize_user(auth_header):    
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return jsonify({"error": "Missing or invalid Authorization header"}), 401
+    
+    token = auth_header.split(" ", 1)[1]
+    JWT_SECRET = os.environ.get("JWT_SECRET", "dev_secret")
+    JWT_ALGORITHM = "HS256"
+    
+    try:
+        claims = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user_id = claims.get("sub")
+    except jwt.InvalidTokenError:
+        return jsonify({"error": "Invalid or expired token"}), 401
+    
 
 @app.get("/")
 def hello():
@@ -142,20 +158,21 @@ def get_recipe(recipe_id):
 @app.post("/recipes")
 def create_recipe():
     auth_header = request.headers.get("Authorization")
-
     if not auth_header or not auth_header.startswith("Bearer "):
         return jsonify({"error": "Missing or invalid Authorization header"}), 401
-
+    
     token = auth_header.split(" ", 1)[1]
     JWT_SECRET = os.environ.get("JWT_SECRET", "dev_secret")
     JWT_ALGORITHM = "HS256"
-
+    
     try:
         claims = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         user_id = claims.get("sub")
+    except jwt.ExpiredSignatureError:
+        return jsonify({"error": "Token expired, please log in again"}), 401
     except jwt.InvalidTokenError:
-        return jsonify({"error": "Invalid or expired token"}), 401
-    
+        return jsonify({"error": "Invalid token"}), 401
+  
     data = request.get_json(silent=True)
     if not data or not data.get("title") or not data.get("ingredients"):
         return jsonify({"error": "title and ingredients are required"}), 400
@@ -194,8 +211,10 @@ def update_recipe(recipe_id):
     try:
         claims = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         user_id = claims.get("sub")
+    except jwt.ExpiredSignatureError:
+        return jsonify({"error": "Token expired, please sign in again"}), 401
     except jwt.InvalidTokenError:
-        return jsonify({"error": "Invalid or expired token"}), 401
+        return jsonify({"error": "Invalid token"}), 401
     
     data = request.get_json(silent=True)
     if not data:
@@ -241,8 +260,10 @@ def delete_recipe(recipe_id):
     try:
         claims = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         user_id = claims.get("sub")
+    except jwt.ExpiredSignatureError:
+        return jsonify({"error": "Token expired, please sign in again"}), 401
     except jwt.InvalidTokenError:
-        return jsonify({"error": "Invalid or expired token"}), 401
+        return jsonify({"error": "Invalid token"}), 401
     
     db = get_db()
     cur = db.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
