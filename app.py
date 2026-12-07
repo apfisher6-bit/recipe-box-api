@@ -99,7 +99,7 @@ def login():
 
     payload = {
         "sub": str(user["id"]),
-        "exp": datetime.utcnow() + timedelta(seconds=30)
+        "exp": datetime.utcnow() + timedelta(hours=1)
     }
     token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
             
@@ -119,20 +119,33 @@ def recipe_to_dict(row):
         "is_public": bool(row["is_public"]),
     }
 
-def authorize_user(auth_header):    
+def authenticate_user():
+    auth_header = request.headers.get("Authorization")
+
     if not auth_header or not auth_header.startswith("Bearer "):
-        return jsonify({"error": "Missing or invalid Authorization header"}), 401
-    
+        return None, (jsonify({"error": "Missing or invalid Authorization header"}), 401)
+
     token = auth_header.split(" ", 1)[1]
-    JWT_SECRET = os.environ.get("JWT_SECRET", "dev_secret")
-    JWT_ALGORITHM = "HS256"
-    
+
     try:
-        claims = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        claims = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
         user_id = claims.get("sub")
+        if not user_id:
+            return None, (jsonify({"error": "Invalid token"}), 401)
+        return user_id, None
+    except jwt.ExpiredSignatureError:
+        return None, (jsonify({"error": "Token expired, please log in again"}), 401)
     except jwt.InvalidTokenError:
-        return jsonify({"error": "Invalid or expired token"}), 401
-    
+        return None, (jsonify({"error": "Invalid token"}), 401)
+
+def authorize_user(db, user_id, recipe_id):
+    row = db.execute("SELECT * FROM recipes WHERE id = ?", (recipe_id,)).fetchone()
+    if row is None:
+        return {"error": "recipe not found"}, 404
+    if str(row["owner_id"]) != str(user_id):
+        return {"error": "action not allowed"}, 403
+    return None, None
+
 
 @app.get("/")
 def hello():
@@ -147,31 +160,27 @@ def list_recipes():
 
 @app.get("/recipes/<int:recipe_id>")
 def get_recipe(recipe_id):
-    row = get_db().execute(
+    db = get_db()
+    row = db.execute(
         "SELECT * FROM recipes WHERE id = ?", (recipe_id,)
     ).fetchone()
     if row is None:
         return jsonify({"error": "recipe not found"}), 404
+    if row["is_public"] != 1:
+        user_id, error = authenticate_user()
+        if error is not None:
+            return error
+        body, status = authorize_user(db, user_id, recipe_id)
+        if body is not None:
+            return jsonify(body), status
     return jsonify(recipe_to_dict(row))
 
 
 @app.post("/recipes")
 def create_recipe():
-    auth_header = request.headers.get("Authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
-        return jsonify({"error": "Missing or invalid Authorization header"}), 401
-    
-    token = auth_header.split(" ", 1)[1]
-    JWT_SECRET = os.environ.get("JWT_SECRET", "dev_secret")
-    JWT_ALGORITHM = "HS256"
-    
-    try:
-        claims = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        user_id = claims.get("sub")
-    except jwt.ExpiredSignatureError:
-        return jsonify({"error": "Token expired, please log in again"}), 401
-    except jwt.InvalidTokenError:
-        return jsonify({"error": "Invalid token"}), 401
+    user_id, error = authenticate_user()
+    if error is not None:
+        return error
   
     data = request.get_json(silent=True)
     if not data or not data.get("title") or not data.get("ingredients"):
@@ -179,9 +188,10 @@ def create_recipe():
     db = get_db()
     try:
         cur = db.execute(
-            "INSERT INTO recipes (title, ingredients, instructions, is_public)"
-            " VALUES (?, ?, ?, ?)",
+            "INSERT INTO recipes (owner_id, title, ingredients, instructions, is_public)"
+            " VALUES (?, ?, ?, ?, ?)",
             (
+                user_id,
                 data["title"],
                 data["ingredients"],
                 data.get("instructions", ""),
@@ -195,27 +205,14 @@ def create_recipe():
         "SELECT * FROM recipes WHERE id = ?", (cur.lastrowid,)
     ).fetchone()
     return jsonify(recipe_to_dict(row)), 201
-
+    
 
 @app.patch("/recipes/<int:recipe_id>")
 def update_recipe(recipe_id):
-    auth_header = request.headers.get("Authorization")
-    
-    if not auth_header or not auth_header.startswith("Bearer "):
-        return jsonify({"error": "Missing or invalid Authorization header"}), 401
-    
-    token = auth_header.split(" ", 1)[1]
-    JWT_SECRET = os.environ.get("JWT_SECRET", "dev_secret")
-    JWT_ALGORITHM = "HS256"
-    
-    try:
-        claims = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        user_id = claims.get("sub")
-    except jwt.ExpiredSignatureError:
-        return jsonify({"error": "Token expired, please sign in again"}), 401
-    except jwt.InvalidTokenError:
-        return jsonify({"error": "Invalid token"}), 401
-    
+    user_id, error = authenticate_user()
+    if error is not None:
+        return error
+
     data = request.get_json(silent=True)
     if not data:
         return jsonify({"error": "a JSON body is required"}), 400
@@ -231,6 +228,9 @@ def update_recipe(recipe_id):
         return jsonify({"error": "nothing to update"}), 400
     values.append(recipe_id)
     db = get_db()
+    body, status = authorize_user(db, user_id, recipe_id)
+    if body is not None:
+        return jsonify(body), status
     try:
         cur = db.execute(
             f"UPDATE recipes SET {', '.join(fields)} WHERE id = ?", values
@@ -248,24 +248,14 @@ def update_recipe(recipe_id):
 
 @app.delete("/recipes/<int:recipe_id>")
 def delete_recipe(recipe_id):
-    auth_header = request.headers.get("Authorization")
-    
-    if not auth_header or not auth_header.startswith("Bearer "):
-        return jsonify({"error": "Missing or invalid Authorization header"}), 401
-    
-    token = auth_header.split(" ", 1)[1]
-    JWT_SECRET = os.environ.get("JWT_SECRET", "dev_secret")
-    JWT_ALGORITHM = "HS256"
-    
-    try:
-        claims = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        user_id = claims.get("sub")
-    except jwt.ExpiredSignatureError:
-        return jsonify({"error": "Token expired, please sign in again"}), 401
-    except jwt.InvalidTokenError:
-        return jsonify({"error": "Invalid token"}), 401
+    user_id, error = authenticate_user()
+    if error is not None:
+        return error
     
     db = get_db()
+    body, status = authorize_user(db, user_id, recipe_id)
+    if body is not None:
+        return jsonify(body), status
     cur = db.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
     db.commit()
     if cur.rowcount == 0:

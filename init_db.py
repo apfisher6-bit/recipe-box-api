@@ -5,6 +5,7 @@ import sqlite3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recipes (
     id INTEGER PRIMARY KEY,
+    owner_id INTEGER NOT NULL,
     title TEXT NOT NULL UNIQUE,
     ingredients TEXT NOT NULL,
     instructions TEXT NOT NULL DEFAULT '',
@@ -14,18 +15,21 @@ CREATE TABLE IF NOT EXISTS recipes (
 
 SEED = [
     (
+        1,
         "Shakshuka",
         "eggs, tomatoes, peppers, onion, cumin, paprika",
         "Simmer the sauce, crack in the eggs, cover until just set.",
         1,
     ),
     (
+        1,
         "Overnight oats",
         "rolled oats, milk, yogurt, chia seeds, honey",
         "Stir everything together and refrigerate overnight.",
         1,
     ),
     (
+        1,
         "Secret family hot sauce",
         "habaneros, garlic, vinegar, a secret ingredient",
         "If we wrote it down here, it wouldn't be a secret.",
@@ -48,8 +52,8 @@ connection.executescript(USERS_SCHEMA)
 existing = connection.execute("SELECT COUNT(*) FROM recipes").fetchone()[0]
 if existing == 0:
     connection.executemany(
-        "INSERT INTO recipes (title, ingredients, instructions, is_public)"
-        " VALUES (?, ?, ?, ?)",
+        "INSERT INTO recipes (owner_id, title, ingredients, instructions, is_public)"
+        " VALUES (?, ?, ?, ?, ?)",
         SEED,
     )
     connection.commit()
