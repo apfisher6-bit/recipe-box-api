@@ -93,12 +93,13 @@ def login():
     db = get_db()
 
     user = db.execute(
-        "SELECT id, user_email, name, password_hash FROM users WHERE user_email = ?", (user_email,),).fetchone()
+        "SELECT id, user_email, name, role, password_hash FROM users WHERE user_email = ?", (user_email,),).fetchone()
     if not user or not verify_password(user["password_hash"], password):
         return jsonify({"error": "Invalid credentials"}), 401
 
     payload = {
         "sub": str(user["id"]),
+        "role": user["role"],
         "exp": datetime.utcnow() + timedelta(hours=1)
     }
     token = jwt.encode(payload, JWT_SECRET, algorithm="HS256")
@@ -123,26 +124,33 @@ def authenticate_user():
     auth_header = request.headers.get("Authorization")
 
     if not auth_header or not auth_header.startswith("Bearer "):
-        return None, (jsonify({"error": "Missing or invalid Authorization header"}), 401)
+        return None, None, (jsonify({"error": "Missing or invalid Authorization header"}), 401)
 
     token = auth_header.split(" ", 1)[1]
 
     try:
         claims = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
         user_id = claims.get("sub")
+        role = claims.get("role")
         if not user_id:
-            return None, (jsonify({"error": "Invalid token"}), 401)
-        return user_id, None
+            return None, None, (jsonify({"error": "Invalid token"}), 401)
+        if role is None:
+            role = "user"
+        return user_id, role, None
     except jwt.ExpiredSignatureError:
-        return None, (jsonify({"error": "Token expired, please log in again"}), 401)
+        return None, None, (jsonify({"error": "Token expired, please log in again"}), 401)
     except jwt.InvalidTokenError:
-        return None, (jsonify({"error": "Invalid token"}), 401)
+        return None, None, (jsonify({"error": "Invalid token"}), 401)
 
-def authorize_user(db, user_id, recipe_id):
+def authorize_user(db, user_id, role, recipe_id):
     row = db.execute("SELECT * FROM recipes WHERE id = ?", (recipe_id,)).fetchone()
     if row is None:
         return {"error": "recipe not found"}, 404
-    if str(row["owner_id"]) != str(user_id):
+
+    is_owner = str(row["owner_id"]) == str(user_id)
+    is_admin = role == "admin"
+
+    if not is_owner and not is_admin:
         return {"error": "action not allowed"}, 403
     return None, None
 
@@ -167,10 +175,10 @@ def get_recipe(recipe_id):
     if row is None:
         return jsonify({"error": "recipe not found"}), 404
     if row["is_public"] != 1:
-        user_id, error = authenticate_user()
+        user_id, role, error = authenticate_user()
         if error is not None:
             return error
-        body, status = authorize_user(db, user_id, recipe_id)
+        body, status = authorize_user(db, user_id, role, recipe_id)
         if body is not None:
             return jsonify(body), status
     return jsonify(recipe_to_dict(row))
@@ -178,7 +186,7 @@ def get_recipe(recipe_id):
 
 @app.post("/recipes")
 def create_recipe():
-    user_id, error = authenticate_user()
+    user_id, role, error = authenticate_user()
     if error is not None:
         return error
   
@@ -209,7 +217,7 @@ def create_recipe():
 
 @app.patch("/recipes/<int:recipe_id>")
 def update_recipe(recipe_id):
-    user_id, error = authenticate_user()
+    user_id, role, error = authenticate_user()
     if error is not None:
         return error
 
@@ -228,7 +236,7 @@ def update_recipe(recipe_id):
         return jsonify({"error": "nothing to update"}), 400
     values.append(recipe_id)
     db = get_db()
-    body, status = authorize_user(db, user_id, recipe_id)
+    body, status = authorize_user(db, user_id, role, recipe_id)
     if body is not None:
         return jsonify(body), status
     try:
@@ -248,12 +256,12 @@ def update_recipe(recipe_id):
 
 @app.delete("/recipes/<int:recipe_id>")
 def delete_recipe(recipe_id):
-    user_id, error = authenticate_user()
+    user_id, role, error = authenticate_user()
     if error is not None:
         return error
     
     db = get_db()
-    body, status = authorize_user(db, user_id, recipe_id)
+    body, status = authorize_user(db, user_id, role, recipe_id)
     if body is not None:
         return jsonify(body), status
     cur = db.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
