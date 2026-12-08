@@ -19,6 +19,8 @@ from jwt import ExpiredSignatureError
 
 from datetime import datetime, timedelta
 
+from functools import wraps
+
 from werkzeug.security import generate_password_hash, check_password_hash
 load_dotenv()
 JWT_SECRET = os.environ.get("JWT_SECRET")
@@ -120,6 +122,24 @@ def recipe_to_dict(row):
         "is_public": bool(row["is_public"]),
     }
 
+from functools import wraps
+
+def auth_required(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        # 1. authenticate
+        user_id, role, error = authenticate_user()
+        if error is not None:
+            return error
+        if "recipe_id" in kwargs:
+            recipe_id = kwargs.get("recipe_id")
+            return f(recipe_id, user_id, role)
+
+        # 2. unpack existing args, then append user_id and role
+        #    Flask will usually pass (recipe_id,) in args
+        return f(user_id, role)
+    return wrapper
+
 def authenticate_user():
     auth_header = request.headers.get("Authorization")
 
@@ -185,10 +205,8 @@ def get_recipe(recipe_id):
 
 
 @app.post("/recipes")
-def create_recipe():
-    user_id, role, error = authenticate_user()
-    if error is not None:
-        return error
+@auth_required
+def create_recipe(user_id, role):
   
     data = request.get_json(silent=True)
     if not data or not data.get("title") or not data.get("ingredients"):
@@ -216,10 +234,8 @@ def create_recipe():
     
 
 @app.patch("/recipes/<int:recipe_id>")
-def update_recipe(recipe_id):
-    user_id, role, error = authenticate_user()
-    if error is not None:
-        return error
+@auth_required
+def update_recipe(recipe_id, user_id, role):
 
     data = request.get_json(silent=True)
     if not data:
@@ -255,11 +271,8 @@ def update_recipe(recipe_id):
 
 
 @app.delete("/recipes/<int:recipe_id>")
-def delete_recipe(recipe_id):
-    user_id, role, error = authenticate_user()
-    if error is not None:
-        return error
-    
+@auth_required
+def delete_recipe(recipe_id, user_id, role):
     db = get_db()
     body, status = authorize_user(db, user_id, role, recipe_id)
     if body is not None:
